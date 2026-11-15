@@ -1326,6 +1326,168 @@ public class HandlerUnitClassesTest {
 		assertFalse(logicalUnit.inField.value);
 	}
 
+	/**
+	 * A cavalry charge that overshoots the desk is not a loss.
+	 *
+	 * The checker comes back to the battlefield near the place where it crossed the boundary, not at
+	 * the place it held when the action began, which is where every other class is restored.
+	 */
+	@Test
+	public void cavalryDeskExitWithoutContactReturnsToThePlaceItLeftTheDesk() {
+		LogicalPlayer p1 = player("p1");
+		player("p2");
+
+		addGrid(8, 8);
+		LogicalField field = addField(100, 100);
+
+		Entity horse = new Entity("horse");
+		ownership(horse, p1.name.value);
+		UnitClass horseClass = cavalry(horse);
+		horseClass.position.x.value = 35;
+		horseClass.position.y.value = -5;
+
+		LogicalUnit logicalUnit = new LogicalUnit();
+		logicalUnit.lstFieldsToCheck.add(field);
+		horse.addComponent(logicalUnit);
+
+		classes.transferData(horse, signal(new Vector2(), horseClass.actionStarted));
+		//the charge starts on the cell the checker stands on, and this is the spot every other class
+		//would be put back to
+		double chargedFromX = horseClass.position.x.value;
+		double chargedFromY = horseClass.position.y.value;
+
+		//the field reports the escape after the boundary is already crossed
+		horseClass.position.x.value = 50.5;
+		horseClass.position.y.value = 3;
+		classes.transferData(horse, signal(new Bool(false), horseClass.remainsOnBoard));
+
+		assertFalse(horseClass.remainsOnBoard.value);
+		assertFalse(logicalUnit.inField.value);
+
+		classes.movementStopped(null);
+
+		assertTrue(horseClass.remainsOnBoard.value);
+		assertFalse(horseClass.destroyed);
+		assertEquals(0, horseClass.durabilitySpent);
+		assertTrue(horseClass.hasExitPosition);
+		assertTrue(logicalUnit.inField.value);
+
+		//back on the desk right beside the crossing (50.5, 3), and not at the cell it charged from
+		assertTrue(horseClass.position.x.value > 47);
+		assertTrue(horseClass.position.x.value < 50);
+		assertEquals(3, horseClass.position.y.value, 1);
+		assertTrue(horseClass.position.x.value > chargedFromX + 5);
+		assertTrue(Math.abs(horseClass.position.y.value - chargedFromY) > 5);
+	}
+
+	/**
+	 * An enemy hit is an engagement, so the free return does not apply and the exit is handled
+	 * exactly as it is for a class without durability.
+	 */
+	@Test
+	public void cavalryDeskExitAfterAContactIsALossLikeAnyOtherClass() {
+		player("p1");
+		LogicalPlayer p2 = player("p2");
+
+		addGrid(8, 8);
+		addField(100, 100);
+
+		Entity horse = new Entity("horse");
+		ownership(horse, "p1");
+		UnitClass horseClass = cavalry(horse);
+
+		Entity gun = new Entity("gun");
+		ownership(gun, p2.name.value);
+		UnitClass gunClass = infantry(gun);
+
+		classes.transferData(gun, signal(new Vector2(), gunClass.actionStarted));
+		classes.transferData(horse, signal(new Vector2(), horseClass.wasAttacked));
+
+		horseClass.position.x.value = 50.5;
+		classes.transferData(horse, signal(new Bool(false), horseClass.remainsOnBoard));
+
+		classes.movementStopped(null);
+
+		assertTrue(horseClass.destroyed);
+		assertFalse(horseClass.remainsOnBoard.value);
+		assertEquals(1, horseClass.durabilitySpent);
+		assertFalse(horseClass.returnsToExitPoint);
+		assertEquals(1, gunClass.enemiesDestroyed.value);
+	}
+
+	/**
+	 * The checker was not lost, so its owner is not penalised for leaving the desk: the cavalry keeps
+	 * its follow-up move, the same bonus a move without contact already grants.
+	 */
+	@Test
+	public void cavalryFreeReturnKeepsTheTurnOfThePlayerWhoCharged() {
+		LogicalPlayer p1 = player("p1");
+		player("p2");
+
+		addGrid(8, 8);
+		addField(100, 100);
+
+		Entity horse = new Entity("horse");
+		ownership(horse, p1.name.value);
+		UnitClass horseClass = cavalry(horse);
+
+		classes.transferData(horse, signal(new Vector2(), horseClass.actionStarted));
+
+		horseClass.position.x.value = 50.5;
+		classes.transferData(horse, signal(new Bool(false), horseClass.remainsOnBoard));
+		classes.movementStopped(null);
+
+		assertTrue(horseClass.remainsOnBoard.value);
+		assertSame(p1, classes.keepTurnPlayer(p1, players.lstPlayers));
+		assertEquals(1, classes.activationCandidates.size());
+		assertSame(horseClass, classes.activationCandidates.get(0));
+	}
+
+	/**
+	 * The exit point is a target, not a claim: when another checker already stands there, the cavalry
+	 * takes the free desk cell nearest to it, like a returning minigun does.
+	 */
+	@Test
+	public void cavalryFreeReturnTakesTheNearestFreeCellWhenTheExitPointIsTaken() {
+		LogicalPlayer p1 = player("p1");
+		player("p2");
+
+		addGrid(8, 8);
+		LogicalField field = addField(100, 100);
+
+		Entity horse = new Entity("horse");
+		ownership(horse, p1.name.value);
+		UnitClass horseClass = cavalry(horse);
+
+		LogicalUnit logicalUnit = new LogicalUnit();
+		logicalUnit.lstFieldsToCheck.add(field);
+		horse.addComponent(logicalUnit);
+
+		Entity occupant = new Entity("occupant");
+		ownership(occupant, "p2");
+		UnitClass occupantClass = infantry(occupant);
+		occupantClass.position.x.value = 48;
+		occupantClass.position.y.value = 1;
+		occupantClass.lastKnownOnBoard = true;
+
+		classes.transferData(horse, signal(new Vector2(), horseClass.actionStarted));
+
+		horseClass.position.x.value = 50.5;
+		horseClass.position.y.value = 0;
+		classes.transferData(horse, signal(new Bool(false), horseClass.remainsOnBoard));
+		classes.movementStopped(null);
+
+		//the crossing is pulled to (47.98, 0) and the occupant stands there, so the desk cell nearest
+		//to it is the landing place
+		assertTrue(horseClass.remainsOnBoard.value);
+		assertFalse(horseClass.destroyed);
+		assertEquals(7, horseClass.cellColumn);
+		assertEquals(3, horseClass.cellRow);
+		assertEquals(35, horseClass.position.x.value, 0.001);
+		assertEquals(-5, horseClass.position.y.value, 0.001);
+		assertEquals(48, occupantClass.position.x.value, 0.001);
+	}
+
 	private LogicalGrid addGrid(int columns, int rows) {
 		Entity entity = new Entity("grid");
 		LogicalGrid grid = new LogicalGrid();

@@ -9,6 +9,7 @@ import ru.framework2d.core.Entity;
 import ru.framework2d.core.EntityStorage;
 import ru.framework2d.data.Bool;
 import ru.framework2d.data.DataInterface;
+import ru.framework2d.data.Position3;
 import ru.framework2d.compat.Log;
 import ru.framework2d.logic.fields.LogicalField;
 import ru.framework2d.logic.fields.LogicalUnit;
@@ -41,6 +42,9 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 	public final ArrayList <UnitClass> activationCandidates = new ArrayList <UnitClass>();
 	private final ArrayList <UnitClass> delayedReturns = new ArrayList <UnitClass>();
 	private HandlerPlayers playersHandler = null;
+
+	/** Scratch place used to ask a field whether an arbitrary point lies on it. */
+	private final Position3 placeProbe = new Position3();
 
 	@SuppressWarnings("unchecked")
 	public HandlerUnitClasses() {
@@ -534,6 +538,8 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 
 		boolean alreadyProcessed = unit.exitProcessedThisAction;
 
+		rememberExitPoint(unit);
+
 		unit.remainsOnBoard.value = false;
 		unit.lastKnownOnBoard = false;
 		stopMovement(unit.entity);
@@ -547,6 +553,20 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 		if (alreadyProcessed) return;
 
 		unit.exitProcessedThisAction = true;
+
+		if (chargesOffWithoutContact(unit)) {
+			//the cavalry carried itself past the boundary before engaging anybody, so the checker is not
+			//lost: it spends no durability, is not counted as a knock for the opponent, does not end the
+			//turn of its owner, and comes back where it left instead of where it stood before the action
+			unit.returnsToExitPoint = true;
+			queueDelayedReturn(unit);
+
+			Log.i(LOG_TAG, name + ": class exit is a cavalry charge without contact: " + unit.entity.name
+					+ " comes back at the exit point (" + unit.exitX + ", " + unit.exitY + ");");
+			return;
+		}
+
+		unit.returnsToExitPoint = false;
 		recordEnemyDeskExit(unit);
 		spendDurability(unit);
 		recordOwnerDeskExitPenalty(unit);
@@ -557,6 +577,28 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 		}
 
 		removeUnitFromDesk(unit);
+	}
+
+	/**
+	 * Cavalry only: an exit of a cavalry that engaged nobody since it last acted is a charge that
+	 * overshot the desk, not a loss.
+	 *
+	 * The same "engaged" test {@link #keepCavalryTurn} uses. A collision commits the contact signal on
+	 * both bodies, so a cavalry knocked off by an enemy has engaged and is handled as any other loss.
+	 */
+	private boolean chargesOffWithoutContact(UnitClass unit) {
+		if (!(unit instanceof Cavalry)) return false;
+		return !unit.contactedThisAction && unit.enemiesDestroyed.value <= 0;
+	}
+
+	/** Where the unit was when the field reported the escape, kept for a return at the exit point. */
+	private void rememberExitPoint(UnitClass unit) {
+		if (unit == null) return;
+
+		unit.exitX = unit.position.x.value;
+		unit.exitY = unit.position.y.value;
+		unit.exitAlpha = unit.position.getAlpha();
+		unit.hasExitPosition = true;
 	}
 
 	private void spendDurability(UnitClass unit) {
@@ -604,7 +646,10 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 	}
 
 	private void returnUnitToDesk(UnitClass unit) {
-		CellGrid returnedCell = restoreUnitPosition(unit);
+		boolean atExitPoint = unit.returnsToExitPoint;
+
+		CellGrid returnedCell = restoreUnitPosition(unit, atExitPoint);
+		unit.returnsToExitPoint = false;
 
 		unit.remainsOnBoard.value = true;
 		unit.lastKnownOnBoard = true;
@@ -623,9 +668,15 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 		}
 
 		Log.i(LOG_TAG, name + ": class unit returned to the desk: " + unit.entity.name
-				+ " to " + (returnedCell == null ? "no cell" : "cell (" + returnedCell.column + ", " + returnedCell.row + ")")
+				+ " to " + returnPlacement(atExitPoint, returnedCell)
 				+ " pos=(" + unit.position.x.value + ", " + unit.position.y.value + ")"
 				+ " durability " + unit.durabilitySpent + "/" + unit.hitsToDestroy.value + ";");
+	}
+
+	private String returnPlacement(boolean atExitPoint, CellGrid cell) {
+		if (cell != null) return "cell (" + cell.column + ", " + cell.row + ")";
+		if (atExitPoint) return "the free spot at its exit point";
+		return "its saved spot";
 	}
 
 	private void removeUnitFromDesk(UnitClass unit) {
@@ -729,16 +780,50 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 	}
 
 	private CellGrid restoreUnitPosition(UnitClass unit) {
+		return restoreUnitPosition(unit, false);
+	}
+
+	/**
+	 * Puts a unit that comes back to the desk at its target point.
+	 *
+	 * The unit is snapped to the nearest free cell of the desk, which is what a Minigun returning to
+	 * the place it held before the hit uses. A cavalry that comes back at the place it left the desk
+	 * at is placed at that place itself when nothing is in the way there, and only moves to the
+	 * nearest free cell when the exact spot is taken or lies outside the field.
+	 *
+	 * @return the cell the unit was snapped to, or null when it was placed at the target point
+	 */
+	private CellGrid restoreUnitPosition(UnitClass unit, boolean atExitPoint) {
 		if (unit == null || unit.entity == null) return null;
 
-		double targetX = unit.hasReturnPosition ? unit.returnX : unit.position.x.value;
-		double targetY = unit.hasReturnPosition ? unit.returnY : unit.position.y.value;
-		double targetAlpha = unit.hasReturnPosition ? unit.returnAlpha : unit.position.getAlpha();
+		double targetX;
+		double targetY;
+		double targetAlpha;
 
-		CellGrid cell = findNearestFreeCell(unit, targetX, targetY);
-		if (cell != null) {
-			targetX = cell.position.getX();
-			targetY = cell.position.getY();
+		if (atExitPoint && unit.hasExitPosition) {
+			//the field reports the escape after the boundary is already crossed, so the exit point is
+			//pulled back inside the field before it is used as a target
+			double[] inside = pullInsideKnownFields(logicalUnitOf(unit), unit.exitX, unit.exitY);
+
+			targetX = inside[0];
+			targetY = inside[1];
+			targetAlpha = unit.exitAlpha;
+		} 
+		else {
+			targetX = unit.hasReturnPosition ? unit.returnX : unit.position.x.value;
+			targetY = unit.hasReturnPosition ? unit.returnY : unit.position.y.value;
+			targetAlpha = unit.hasReturnPosition ? unit.returnAlpha : unit.position.getAlpha();
+		}
+
+		CellGrid cell = null;
+
+		if (!atExitPoint || !isPositionFree(unit, targetX, targetY)) {
+			cell = findNearestFreeCell(unit, targetX, targetY);
+
+			if (cell != null) {
+				targetX = cell.position.getX();
+				targetY = cell.position.getY();
+			}
 		}
 
 		unit.position.x.value = targetX;
@@ -816,38 +901,111 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 
 		double halfWidth = cell.width > 0 ? cell.width / 2.0 : 0;
 		double halfHeight = cell.height > 0 ? cell.height / 2.0 : 0;
-		double fallbackRadius = Math.min(halfWidth, halfHeight);
+
+		if (overlapsAnotherUnit(unit, cell.position.getX(), cell.position.getY(),
+				Math.min(halfWidth, halfHeight))) {
+			return true;
+		}
+
+		for (UnitClass other : lstUnitClasses) {
+			if (other == unit || other.destroyed) continue;
+			if (!other.lastKnownOnBoard && !other.remainsOnBoard.value) continue;
+
+			if (other.lastKnownOnBoard) {
+				if (other.cellColumn == cell.column && other.cellRow == cell.row) return true;
+
+				if (halfWidth > 0 && halfHeight > 0
+						&& Math.abs(cell.position.getX() - other.position.x.value) < halfWidth
+						&& Math.abs(cell.position.getY() - other.position.y.value) < halfHeight) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * True when a checker that is on the desk (or is waiting to return to it) covers the point.
+	 *
+	 * @param fallbackRadius the radius to assume for a unit without a physical shape, so that a map
+	 *                       without shapes still keeps its checkers apart
+	 */
+	private boolean overlapsAnotherUnit(UnitClass unit, double x, double y, double fallbackRadius) {
 		double returningRadius = physicalRadius(unit, fallbackRadius);
 
 		for (UnitClass other : lstUnitClasses) {
 			if (other == unit || other.destroyed) continue;
 			if (!other.lastKnownOnBoard && !other.remainsOnBoard.value) continue;
 
-			if (other.cellColumn == cell.column && other.cellRow == cell.row
-					&& other.lastKnownOnBoard) {
-				return true;
-			}
-
+			//a unit that is off the desk blocks the place it is on its way back to
 			double otherX = other.hasReturnPosition && !other.lastKnownOnBoard
 					? other.returnX : other.position.x.value;
 			double otherY = other.hasReturnPosition && !other.lastKnownOnBoard
 					? other.returnY : other.position.y.value;
 
 			double limit = returningRadius + physicalRadius(other, fallbackRadius);
-			double dx = cell.position.getX() - otherX;
-			double dy = cell.position.getY() - otherY;
+			double dx = x - otherX;
+			double dy = y - otherY;
 
-			if (limit > 0 && dx * dx + dy * dy < limit * limit) {
-				return true;
-			}
-
-			if (other.lastKnownOnBoard && halfWidth > 0 && halfHeight > 0
-					&& Math.abs(dx) < halfWidth && Math.abs(dy) < halfHeight) {
-				return true;
-			}
+			if (limit > 0 && dx * dx + dy * dy < limit * limit) return true;
 		}
 
 		return false;
+	}
+
+	/**
+	 * True when the point lies on every field the unit belongs to and no other checker covers it.
+	 *
+	 * The radius of a unit without a physical shape falls back to the half size of the nearest desk
+	 * cell, which is the clearance the cell placement gives checkers in such a map.
+	 */
+	private boolean isPositionFree(UnitClass unit, double x, double y) {
+		if (!isInsideKnownFields(logicalUnitOf(unit), x, y)) return false;
+		return !overlapsAnotherUnit(unit, x, y, nearestCellHalfSize(x, y));
+	}
+
+	/** Half of the smaller side of the desk cell nearest to the point, 0 when the map has no grid. */
+	private double nearestCellHalfSize(double x, double y) {
+		CellGrid cell = nearestCell(x, y);
+		if (cell == null) return 0;
+
+		double halfWidth = cell.width > 0 ? cell.width / 2.0 : 0;
+		double halfHeight = cell.height > 0 ? cell.height / 2.0 : 0;
+
+		return Math.min(halfWidth, halfHeight);
+	}
+
+	/**
+	 * Moves the point inside every field of the unit that rejects it, by walking from the point
+	 * towards the centre of that field.
+	 *
+	 * An exit sample is only slightly past the boundary, so the walk starts with short steps and
+	 * reaches the centre of the field only for a point that lies far outside it.
+	 */
+	private double[] pullInsideKnownFields(LogicalUnit logicalUnit, double x, double y) {
+		if (logicalUnit == null) return new double[] { x, y };
+
+		for (LogicalField field : logicalUnit.lstFieldsToCheck) {
+			if (field == null || !field.isEnabled.value) continue;
+			if (isInsideKnownFields(logicalUnit, x, y)) continue;
+
+			double centreX = field.position.x.value;
+			double centreY = field.position.y.value;
+
+			for (int step = 1; step <= 20; step++) {
+				double insideX = x + (centreX - x) * step / 20.0;
+				double insideY = y + (centreY - y) * step / 20.0;
+
+				if (!isInsideKnownFields(logicalUnit, insideX, insideY)) continue;
+
+				x = insideX;
+				y = insideY;
+				break;
+			}
+		}
+
+		return new double[] { x, y };
 	}
 
 	private double physicalRadius(UnitClass unit, double fallbackRadius) {
@@ -946,13 +1104,36 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 	private boolean isInsideKnownFields(LogicalUnit unit) {
 		if (unit == null) return false;
 
+		return isInsideKnownFields(unit, unit.position.x.value, unit.position.y.value);
+	}
+
+	/**
+	 * True when the point lies on every field the unit is checked against, the same way
+	 * {@link ru.framework2d.logic.fields.HandlerFields} reads the desk for a moving unit.
+	 */
+	private boolean isInsideKnownFields(LogicalUnit unit, double x, double y) {
+		if (unit == null) return false;
+
+		placeProbe.set(x, y, unit.position.z.value);
+
 		for (LogicalField field : unit.lstFieldsToCheck) {
 			if (field == null || !field.isEnabled.value) continue;
 
-			if (field.checkEscape(unit.position)) return false;
+			if (field.checkEscape(placeProbe)) return false;
 		}
 
 		return true;
+	}
+
+	/** The desk logical attached to the unit, null when the entity carries none. */
+	private LogicalUnit logicalUnitOf(UnitClass unit) {
+		if (unit == null || unit.entity == null) return null;
+
+		for (ru.framework2d.logic.LogicalInterface logical : unit.entity.lstLogicals) {
+			if (logical instanceof LogicalUnit) return (LogicalUnit) logical;
+		}
+
+		return null;
 	}
 
 	private void setControlled(UnitClass unit, boolean controlled) {
@@ -976,18 +1157,19 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 	private void updateCurrentCell(UnitClass unit) {
 		if (unit == null) return;
 
-		int[] cell = nearestCell(unit.position.x.value, unit.position.y.value);
+		CellGrid cell = nearestCell(unit.position.x.value, unit.position.y.value);
 		if (cell == null) {
 			Log.w(LOG_TAG, name + ": no grid cell found for " + unit.entity.name
 					+ " at pos=(" + unit.position.x.value + ", " + unit.position.y.value + ");");
 			return;
 		}
 
-		unit.cellColumn = cell[0];
-		unit.cellRow = cell[1];
+		unit.cellColumn = cell.column;
+		unit.cellRow = cell.row;
 	}
 
-	private int[] nearestCell(double x, double y) {
+	/** Desk cell nearest to the point, null when the map has no grid. */
+	private CellGrid nearestCell(double x, double y) {
 		EntityStorage storage = getEntityStorage();
 		if (storage == null) return null;
 
@@ -1026,7 +1208,7 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 
 		if (bestCell == null) return null;
 
-		return new int[] { bestCell.column, bestCell.row };
+		return bestCell;
 	}
 
 	private boolean isWithinChebyshev(int c1, int r1, int c2, int r2, int range) {

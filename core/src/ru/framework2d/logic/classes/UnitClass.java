@@ -17,7 +17,10 @@ import ru.framework2d.logic.LogicalInterface;
  *
  * Durability is consumed by desk exits, not by contacts or hits. If the unit
  * leaves the desk while durability remains, the handler restores it to the
- * position it had before the hit, or to the nearest free cell if needed.
+ * position it had before the hit, or to the nearest free cell if needed. A
+ * cavalry that leaves the desk before engaging any target is the exception: it
+ * spends no durability, is not counted as a loss for its owner, and comes back
+ * to the free spot nearest to the place where it left the battlefield.
  *
  * Communication follows the engine convention: a producer commits one of the
  * {@link Trigger} signals below; the handler reacts to the commit by context
@@ -88,6 +91,18 @@ public abstract class UnitClass extends LogicalInterface {
 	/** True once the current desk exit has been resolved for the active action. */
 	public boolean exitProcessedThisAction = false;
 
+	/**
+	 * Where the unit crossed the boundary of the desk. The handler writes it on every exit; a cavalry
+	 * that leaves without engaging anybody returns here instead of to {@link #returnX}.
+	 */
+	public double exitX = 0;
+	public double exitY = 0;
+	public double exitAlpha = 0;
+	public boolean hasExitPosition = false;
+
+	/** Set on an exit whose pending return must use the exit point instead of the saved return spot. */
+	public boolean returnsToExitPoint = false;
+
 	/** True once durability is exhausted. */
 	public boolean destroyed = false;
 
@@ -122,6 +137,8 @@ public abstract class UnitClass extends LogicalInterface {
 		durabilitySpent = 0;
 		exitProcessedThisAction = false;
 		hasReturnPosition = false;
+		hasExitPosition = false;
+		returnsToExitPoint = false;
 		destroyed = false;
 		contactedThisAction = false;
 		movementOnlyNextAction = false;
