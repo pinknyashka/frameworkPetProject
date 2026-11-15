@@ -75,7 +75,11 @@ public abstract class UnitClass extends LogicalInterface {
 	/** Desk exits already spent from the current durability. */
 	public int durabilitySpent = 0;
 
-	/** Position the unit should return to if it leaves the desk with durability left. */
+	/**
+	 * Position the unit should return to if it leaves the desk with durability left. The handler
+	 * re-snapshots it whenever the desk is at rest (turn start, settling), because the unit is moved
+	 * by every checker that hits it and not only by its own action.
+	 */
 	public double returnX = 0;
 	public double returnY = 0;
 	public double returnAlpha = 0;

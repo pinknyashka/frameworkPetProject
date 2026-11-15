@@ -996,6 +996,203 @@ public class HandlerUnitClassesTest {
 		assertEquals(10, gunClass.position.y.value, 0.001);
 	}
 
+	/**
+	 * The saved return position must follow the unit.
+	 *
+	 * A checker is moved by every checker that hits it, not only by its own action, so a snapshot
+	 * taken when it last acted goes stale for as many turns as it is pushed around without leaving
+	 * the desk. Every desk-at-rest moment re-snapshots every unit on the desk, so a survivable exit
+	 * returns the checker to the place it occupied immediately before the hit.
+	 *
+	 * The turn start is one of those moments: the player is about to take a new action.
+	 */
+	@Test
+	public void turnStartSnapshotsTheWaitingPlayersCheckerSoASurvivableExitReturnsItThere() {
+		LogicalPlayer p1 = player("p1");
+		player("p2");
+
+		LogicalGrid grid = addGrid(3, 3);
+		CellGrid actedCell = grid.cells[0][0];
+		CellGrid currentCell = grid.cells[2][2];
+
+		Entity gun = new Entity("gun");
+		ownership(gun, "p2");
+		UnitClass gunClass = minigun(gun);
+		placeOnCell(gunClass, actedCell);
+
+		//the Minigun performed its own action from actedCell, and that is where its spot was saved
+		classes.transferData(gun, signal(new Vector2(), gunClass.actionStarted));
+		assertTrue(gunClass.hasReturnPosition);
+		assertEquals(actedCell.position.getX(), gunClass.returnX, 0.001);
+
+		//since then it was pushed over the desk by other checkers without ever leaving it
+		placeOnCell(gunClass, currentCell);
+
+		//p1 is about to act; the desk is snapshotted for every unit, including the units of the
+		//player who is waiting
+		classes.onTurnStarted(p1);
+
+		assertEquals(currentCell.position.getX(), gunClass.returnX, 0.001);
+		assertEquals(currentCell.position.getY(), gunClass.returnY, 0.001);
+
+		classes.transferData(gun, signal(new Bool(false), gunClass.remainsOnBoard));
+		classes.movementStopped(p1);
+
+		assertTrue(gunClass.remainsOnBoard.value);
+		assertFalse(gunClass.destroyed);
+		assertEquals(2, gunClass.cellColumn);
+		assertEquals(2, gunClass.cellRow);
+		assertEquals(currentCell.position.getX(), gunClass.position.x.value, 0.001);
+		assertEquals(currentCell.position.getY(), gunClass.position.y.value, 0.001);
+	}
+
+	/** The settling of the desk is the other desk-at-rest moment, between two actions. */
+	@Test
+	public void settlingTheDeskSnapshotsTheCheckerSoTheNextHitReturnsItThere() {
+		player("p1");
+		player("p2");
+
+		LogicalGrid grid = addGrid(3, 3);
+		CellGrid actedCell = grid.cells[0][0];
+		CellGrid currentCell = grid.cells[2][2];
+
+		Entity gun = new Entity("gun");
+		ownership(gun, "p1");
+		UnitClass gunClass = minigun(gun);
+		placeOnCell(gunClass, actedCell);
+
+		classes.transferData(gun, signal(new Vector2(), gunClass.actionStarted));
+		assertEquals(actedCell.position.getX(), gunClass.returnX, 0.001);
+
+		//the checker rolled to currentCell and stopped there; the desk settled
+		placeOnCell(gunClass, currentCell);
+		classes.movementStopped(null);
+
+		assertEquals(currentCell.position.getX(), gunClass.returnX, 0.001);
+		assertEquals(currentCell.position.getY(), gunClass.returnY, 0.001);
+
+		//the next action knocks it off the desk, and it comes back where it stood
+		classes.transferData(gun, signal(new Bool(false), gunClass.remainsOnBoard));
+		classes.movementStopped(null);
+
+		assertEquals(1, gunClass.durabilitySpent);
+		assertTrue(gunClass.remainsOnBoard.value);
+		assertEquals(2, gunClass.cellColumn);
+		assertEquals(2, gunClass.cellRow);
+		assertEquals(currentCell.position.getX(), gunClass.position.x.value, 0.001);
+		assertEquals(currentCell.position.getY(), gunClass.position.y.value, 0.001);
+	}
+
+	/**
+	 * A checker that has already left the desk and waits for the settling to be over must keep the
+	 * position it had before the exit; the refresh must not overwrite it with the off-desk position.
+	 */
+	@Test
+	public void deskAtRestRefreshKeepsTheSavedSpotOfACheckerThatIsWaitingToReturn() {
+		LogicalPlayer p1 = player("p1");
+		player("p2");
+
+		LogicalGrid grid = addGrid(3, 3);
+		CellGrid homeCell = grid.cells[1][1];
+
+		Entity gun = new Entity("gun");
+		ownership(gun, "p1");
+		UnitClass gunClass = minigun(gun);
+		placeOnCell(gunClass, homeCell);
+		classes.onTurnStarted(p1);
+
+		assertEquals(homeCell.position.getX(), gunClass.returnX, 0.001);
+
+		classes.transferData(gun, signal(new Bool(false), gunClass.remainsOnBoard));
+		assertFalse(gunClass.lastKnownOnBoard);
+
+		//the exit carried the checker far away from the desk
+		gunClass.position.x.value = 1000;
+		gunClass.position.y.value = 1000;
+
+		classes.onTurnStarted(p1);
+		classes.movementStopped(null);
+
+		assertEquals(homeCell.position.getX(), gunClass.returnX, 0.001);
+		assertEquals(homeCell.position.getY(), gunClass.returnY, 0.001);
+		assertTrue(gunClass.remainsOnBoard.value);
+		assertEquals(1, gunClass.cellColumn);
+		assertEquals(1, gunClass.cellRow);
+		assertEquals(homeCell.position.getX(), gunClass.position.x.value, 0.001);
+		assertEquals(homeCell.position.getY(), gunClass.position.y.value, 0.001);
+	}
+
+	/**
+	 * The reported symptom, driven through the players handler instead of calling the turn rules
+	 * directly: the Minigun of the waiting player is pushed over the desk during his own turn and
+	 * stays on it, and in the next turn the acting player knocks it off. It used to come back to the
+	 * cell it occupied when it performed its own last action; now it comes back where it stood.
+	 */
+	@Test
+	public void waitingPlayersCheckerComesBackToThePlaceItWasPushedToNotToItsOldCell() {
+		LogicalPlayer p1 = player("p1");
+		LogicalPlayer p2 = player("p2");
+		p1.gotAccess.value = false;
+		p1.isInProgress.value = false;
+		p2.gotAccess.value = true;
+		p2.isInProgress.value = true;
+
+		LogicalGrid grid = addGrid(4, 4);
+		CellGrid homeCell = grid.cells[1][1];
+		CellGrid pushedCell = grid.cells[2][1];
+
+		Entity gun = new Entity("gun");
+		ownership(gun, p2.name.value);
+		UnitClass gunClass = minigun(gun);
+		placeOnCell(gunClass, homeCell);
+
+		Entity black = new Entity("black");
+		ownership(black, p2.name.value);
+		UnitClass blackClass = infantry(black);
+		placeOnCell(blackClass, grid.cells[0][0]);
+
+		Entity white = new Entity("white");
+		ownership(white, p1.name.value);
+		UnitClass whiteClass = infantry(white);
+		placeOnCell(whiteClass, grid.cells[3][3]);
+
+		//the Minigun acted from homeCell in an earlier action; that is the spot it used to return to
+		classes.transferData(gun, signal(new Vector2(), gunClass.actionStarted));
+		assertEquals(homeCell.position.getX(), gunClass.returnX, 0.001);
+
+		//p2 shoots; the shot rolls his own Minigun to pushedCell without taking it off the desk
+		classes.transferData(black, signal(new Vector2(), blackClass.actionStarted));
+		placeOnCell(gunClass, pushedCell);
+
+		//the desk settles and the turn passes to p1, whose side of the desk is not snapshotted by the
+		//per-player part of the turn start
+		players.transferData(p2.entity, signal(new Bool(false), p2.isInProgress));
+
+		String handOver = "p1 inProgress=" + p1.isInProgress.value + " p1 pending=" + p1.turnActionPending
+				+ ", p2 inProgress=" + p2.isInProgress.value + " p2 pending=" + p2.turnActionPending
+				+ ", action open=" + classes.actionOpen
+				+ " last acted=" + (classes.lastActedUnit == null ? "none" : classes.lastActedUnit.entity.name)
+				+ ", gun return=(" + gunClass.returnX + ", " + gunClass.returnY + ");";
+		assertTrue("the turn must pass to p1; " + handOver, p1.isInProgress.value);
+		assertFalse("the acting player must lose the turn; " + handOver, p2.isInProgress.value);
+
+		//p1 shoots and knocks the Minigun off the desk; the first exit is survivable
+		classes.transferData(white, signal(new Vector2(), whiteClass.actionStarted));
+		classes.transferData(gun, signal(new Bool(false), gunClass.remainsOnBoard));
+		assertFalse(gunClass.destroyed);
+
+		//the desk settles again and the delayed return runs
+		players.transferData(p1.entity, signal(new Bool(false), p1.isInProgress));
+
+		assertTrue(gunClass.remainsOnBoard.value);
+		assertFalse(gunClass.destroyed);
+		assertEquals(1, gunClass.durabilitySpent);
+		assertEquals(2, gunClass.cellColumn);
+		assertEquals(1, gunClass.cellRow);
+		assertEquals(pushedCell.position.getX(), gunClass.position.x.value, 0.001);
+		assertEquals(pushedCell.position.getY(), gunClass.position.y.value, 0.001);
+	}
+
 	@Test
 	public void successfulInfantryActionKeepsTheFollowUpMoveAvailableThroughHandlerPlayers() {
 		LogicalPlayer p1 = player("p1");
@@ -1161,5 +1358,13 @@ public class HandlerUnitClassesTest {
 		unit.returnX = x;
 		unit.returnY = y;
 		unit.hasReturnPosition = true;
+	}
+
+	/** Puts the unit on a grid cell, the way the field and grid handlers do when it rests there. */
+	private void placeOnCell(UnitClass unit, CellGrid cell) {
+		unit.position.x.value = cell.position.getX();
+		unit.position.y.value = cell.position.getY();
+		unit.cellColumn = cell.column;
+		unit.cellRow = cell.row;
 	}
 }

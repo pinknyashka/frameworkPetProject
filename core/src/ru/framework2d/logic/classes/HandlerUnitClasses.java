@@ -164,10 +164,17 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 	@Override
 	public void movementStopped(LogicalPlayer player) {
 		processDelayedReturns();
+		//the desk is at rest here, and the next action is what can hit somebody: record where every
+		//checker stands now so that a survivable exit returns it to this place
+		refreshReturnSpots();
 	}
 
 	@Override
 	public void onTurnStarted(LogicalPlayer player) {
+		//the player is about to take a new action, so this is the last moment before the desk can be
+		//hit again; every unit is snapshotted, not only the units of the player who got the turn
+		refreshReturnSpots();
+
 		boolean resetRound = roundResetPending;
 		boolean gated = !resetRound && !activationCandidates.isEmpty();
 		UnitClass acting = lastActedUnit;
@@ -687,6 +694,27 @@ public class HandlerUnitClasses extends ComponentsHandler implements TurnRules {
 				+ " belongs to action owner " + actionOwnerName
 				+ " durability=" + unit.durabilitySpent + "/" + unit.hitsToDestroy.value
 				+ " own exits this action=" + ownerExitsThisAction + ";");
+	}
+
+	/**
+	 * Snapshots where every unit that is on the desk stands right now.
+	 *
+	 * A survivable desk exit restores a unit to the position saved by {@link #updateReturnSpot}, and
+	 * a unit is moved not only by its own action but also by every checker that hits it. So the
+	 * snapshot has to follow the unit: without a refresh at desk-at-rest moments a checker that was
+	 * pushed over the desk during the turns of the opponent returns to the cell it occupied when it
+	 * performed its own last action, several turns earlier.
+	 *
+	 * Both call sites of this method are desk-at-rest moments - the field has reported that nothing
+	 * moves any more, and a new action is about to start - so the saved position is the place the
+	 * unit occupied immediately before the next hit. A unit that has already left the desk and waits
+	 * for its delayed return is skipped by {@link #updateReturnSpot} and keeps the position it had
+	 * before the exit.
+	 */
+	private void refreshReturnSpots() {
+		for (UnitClass unit : lstUnitClasses) {
+			updateReturnSpot(unit);
+		}
 	}
 
 	private void updateReturnSpot(UnitClass unit) {
