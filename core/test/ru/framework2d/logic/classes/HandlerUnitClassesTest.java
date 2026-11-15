@@ -466,7 +466,35 @@ public class HandlerUnitClassesTest {
 	}
 
 	@Test
-	public void cavalryThreeKillAttackGrantsMovementOnlyFollowUp() {
+	public void cavalryTwoKillAttackGrantsMovementOnlyFollowUp() {
+		LogicalPlayer p1 = player("p1");
+		player("p2");
+
+		Entity horse = new Entity("horse");
+		ownership(horse, p1.name.value);
+		UnitClass horseClass = cavalry(horse);
+		assertEquals(2, horseClass.killsForBonusTurn.value);
+
+		classes.transferData(horse, signal(new Vector2(), horseClass.actionStarted));
+
+		for (int i = 0; i < 2; i++) {
+			Entity enemy = new Entity("enemy" + i);
+			LogicalOwnership enemyOwnership = ownership(enemy, "p2");
+			UnitClass enemyClass = infantry(enemy);
+			shareBoardContext(enemyClass, enemyOwnership);
+			classes.transferData(enemy, signal(new Bool(false), enemyClass.remainsOnBoard));
+		}
+
+		assertSame(p1, classes.keepTurnPlayer(p1, players.lstPlayers));
+		assertEquals(2, horseClass.enemiesDestroyed.value);
+		assertTrue(horseClass.movementOnlyNextAction);
+		assertEquals(1, classes.activationCandidates.size());
+		assertSame(horseClass, classes.activationCandidates.get(0));
+	}
+
+	/** The follow-up is earned, not given: one kill is short of the two the cavalry now needs. */
+	@Test
+	public void cavalryAttackShortOfTheKillLimitPassesTheTurn() {
 		LogicalPlayer p1 = player("p1");
 		player("p2");
 
@@ -476,19 +504,16 @@ public class HandlerUnitClassesTest {
 
 		classes.transferData(horse, signal(new Vector2(), horseClass.actionStarted));
 
-		for (int i = 0; i < 3; i++) {
-			Entity enemy = new Entity("enemy" + i);
-			LogicalOwnership enemyOwnership = ownership(enemy, "p2");
-			UnitClass enemyClass = infantry(enemy);
-			shareBoardContext(enemyClass, enemyOwnership);
-			classes.transferData(enemy, signal(new Bool(false), enemyClass.remainsOnBoard));
-		}
+		Entity enemy = new Entity("enemy");
+		LogicalOwnership enemyOwnership = ownership(enemy, "p2");
+		UnitClass enemyClass = infantry(enemy);
+		shareBoardContext(enemyClass, enemyOwnership);
+		classes.transferData(enemy, signal(new Bool(false), enemyClass.remainsOnBoard));
 
-		assertSame(p1, classes.keepTurnPlayer(p1, players.lstPlayers));
-		assertEquals(3, horseClass.enemiesDestroyed.value);
-		assertTrue(horseClass.movementOnlyNextAction);
-		assertEquals(1, classes.activationCandidates.size());
-		assertSame(horseClass, classes.activationCandidates.get(0));
+		assertEquals(1, horseClass.enemiesDestroyed.value);
+		assertNull(classes.keepTurnPlayer(p1, players.lstPlayers));
+		assertFalse(horseClass.movementOnlyNextAction);
+		assertTrue(classes.activationCandidates.isEmpty());
 	}
 
 	@Test

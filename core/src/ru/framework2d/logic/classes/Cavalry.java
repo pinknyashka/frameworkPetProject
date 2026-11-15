@@ -3,7 +3,7 @@ package ru.framework2d.logic.classes;
 /**
  * Cavalry class (plans/logics-plan.md).
  *
- * A cavalry attack that destroys three enemies resets that same cavalry unit's
+ * A cavalry attack that destroys two enemies resets that same cavalry unit's
  * movement state and gives it one movement-only follow-up turn. The next action
  * for that unit must not attack; after that movement it may attack again. The
  * bonus belongs to the acting cavalry only, not to friendly units.
@@ -25,7 +25,7 @@ public class Cavalry extends UnitClass {
 	}
 
 	public Cavalry() {
-		killsForBonusTurn.value = 3;
+		killsForBonusTurn.value = 2;
 		adjacencyRange.value = 0;
 		hitsToDestroy.value = 1;
 	}
