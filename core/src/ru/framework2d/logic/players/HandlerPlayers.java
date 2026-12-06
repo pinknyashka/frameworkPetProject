@@ -23,6 +23,11 @@ public class HandlerPlayers extends ComponentsHandler {
 	public ArrayList <LogicalPlayer> lstPlayers = new ArrayList <LogicalPlayer>();
 	ArrayList <LogicalOwnership> lstOwnership = new ArrayList <LogicalOwnership>();
 
+	/** Components that play the linked player's turn automatically (see LogicalComputer). */
+	public ArrayList <LogicalComputer> lstComputers = new ArrayList <LogicalComputer>();
+
+	private boolean playingComputerTurn = false;
+
 	/**
 	 * Who plays next when an action ends. Defaults to the sequential rule; unit classes install
 	 * their own provider (see HandlerUnitClasses) and a map can ask for the retired rule with
@@ -31,8 +36,9 @@ public class HandlerPlayers extends ComponentsHandler {
 	public TurnRules turnRules = new SequentialTurnRules();
 
 	public HandlerPlayers() {
-		super(2, (Class <Component>) LogicalPlayer.class.asSubclass(Component.class), 
-				(Class <Component>) LogicalOwnership.class.asSubclass(Component.class));
+		super(3, (Class <Component>) LogicalPlayer.class.asSubclass(Component.class),
+				(Class <Component>) LogicalOwnership.class.asSubclass(Component.class),
+				(Class <Component>) LogicalComputer.class.asSubclass(Component.class));
 		getContexts();
 		loadEntities(entityStorage);
 	}
@@ -159,6 +165,7 @@ public class HandlerPlayers extends ComponentsHandler {
 										ownershipItem.isControlled.value = true;
 										ownershipItem.isControlled.commit(this, ownershipItem.entity);
 									}
+									startComputerTurn(nextPlayer);
 								}
 							} 
 //							Log.d(LOG_TAG, name + ": " + ownership.master.name + ".isCurrentlyControlled<" 
@@ -304,6 +311,7 @@ public class HandlerPlayers extends ComponentsHandler {
 									if (winner.isGetTurnIfWon.value) {
 										giveControlToPlayer(winner);
 										turnRules.onTurnStarted(winner);
+										startComputerTurn(winner, true);
 									}
 								} 
 								else if (survivedPlayers == 0) { //draw
@@ -333,6 +341,7 @@ public class HandlerPlayers extends ComponentsHandler {
 										LogicalPlayer nextPlayer = nextSequentialPlayer(player);
 										giveControlToPlayer(nextPlayer);
 										turnRules.onTurnStarted(nextPlayer);
+										startComputerTurn(nextPlayer, true);
 									}
 								}
 							}
@@ -354,6 +363,7 @@ public class HandlerPlayers extends ComponentsHandler {
 									LogicalPlayer nextPlayer = nextPlayerByRule(player);
 									giveControlToPlayer(nextPlayer);
 									turnRules.onTurnStarted(nextPlayer);
+									startComputerTurn(nextPlayer);
 									
 									for (LogicalPlayer aPlayer : lstPlayers) {
 										aPlayer.numOwnershipAtRoundStart.value = aPlayer.lstActiveOwnership.size();
@@ -371,6 +381,7 @@ public class HandlerPlayers extends ComponentsHandler {
 				}
 			}
 		} 
+		if (transfered) tryPlayPendingComputerTurns();
 		return transfered;
 	}
 	private LogicalPlayer nextPlayerByRule(LogicalPlayer justActed) {
@@ -413,6 +424,101 @@ public class HandlerPlayers extends ComponentsHandler {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Schedules the linked computer's action after its thinking delay. Called after the turn rule
+	 * has refreshed the player's units, so the computer sees the same clickable set a human would.
+	 */
+	private void startComputerTurn(LogicalPlayer player) {
+		startComputerTurn(player, false);
+	}
+
+	/**
+	 * @param roundStart true when the turn came from round settlement and the respawn trigger is
+	 *        still restoring the losing side; the computer then waits for those units before it
+	 *        looks for a target, in addition to its thinking delay.
+	 */
+	private void startComputerTurn(LogicalPlayer player, boolean roundStart) {
+		if (player == null) return;
+
+		long now = System.currentTimeMillis();
+
+		for (LogicalComputer computer : lstComputers) {
+			resolveComputerPlayer(computer);
+			if (computer.player == player && computer.isEnabled.value) {
+				computer.pendingTurn = true;
+				computer.waitingForRoundStart = roundStart;
+				computer.actionDueMillis = now + Math.max(0L, computer.delayMillis);
+			} else {
+				computer.pendingTurn = false;
+				computer.waitingForRoundStart = false;
+			}
+		}
+
+		tryPlayPendingComputerTurns();
+	}
+
+	/**
+	 * Commits every scheduled attack whose delay passed and whose board is ready. A round win hands
+	 * the turn over before the finished-round trigger has respawned the losing checkers, so such a
+	 * turn also waits until every player has its round-start units back.
+	 */
+	private void tryPlayPendingComputerTurns() {
+		if (playingComputerTurn) return;
+
+		long now = System.currentTimeMillis();
+
+		for (LogicalComputer computer : lstComputers) {
+			if (!computer.pendingTurn || computer.player == null) continue;
+
+			if (!computer.player.gotAccess.value) {
+				computer.pendingTurn = false;
+				computer.waitingForRoundStart = false;
+				continue;
+			}
+
+			if (computer.waitingForRoundStart) {
+				if (!everyPlayerHasItsRoundStartUnits()) continue;
+				computer.waitingForRoundStart = false;
+			}
+
+			if (now < computer.actionDueMillis) continue;
+
+			playingComputerTurn = true;
+			try {
+				computer.pendingTurn = false;
+				boolean played = computer.playTurn(this);
+				computer.pendingTurn = computer.isEnabled.value && !played;
+			} finally {
+				playingComputerTurn = false;
+			}
+		}
+
+		updateComputerWorkState();
+	}
+
+	/** Keeps this handler in the scheduler loop only while a computer is waiting to act. */
+	private void updateComputerWorkState() {
+		boolean waiting = false;
+
+		for (LogicalComputer computer : lstComputers) {
+			if (computer.pendingTurn) {
+				waiting = true;
+				break;
+			}
+		}
+
+		setWorkState(waiting);
+	}
+
+	private boolean everyPlayerHasItsRoundStartUnits() {
+		for (LogicalPlayer player : lstPlayers) {
+			if (player.lstActiveOwnership.size() < player.numOwnershipAtRoundStart.value) {
+				return false;
+			}
+		}
+		return true;
 	}
 	
 	/**
@@ -459,10 +565,15 @@ public class HandlerPlayers extends ComponentsHandler {
 	 * {@code force} commits even when the value did not change. A hand over must force it: the
 	 * clickability of a unit ({@code d_touch.isClikable}) is a mirror of {@code ownership.isControlled}
 	 * through the shared context, and a map may initialise the two differently -
-	 * assets/xml/checkers_tree.xml starts the waiting player's checkers with isClikable = "false" while
+	 * assets/xml/checkers_tree_hq.xml starts the waiting player's checkers with isClikable = "false" while
 	 * isControlled defaults to true. A hand over that only reacted to a change would leave the new
 	 * player's checkers unclickable while the previous player's are already unclickable, which looks
 	 * like a turn that never passed.
+	 * <p>
+	 * A computer-controlled side has no {@code d_touch} at all (see assets/xml/checkers_tree.xml and
+	 * assets/xml/minigun_cavalry.xml), so there is no mirror to push and the human never gets an input
+	 * area for it. The ownership flag is still committed because the computer reads it for its own
+	 * turn eligibility.
 	 */
 	private void setControlled(LogicalOwnership ownership, boolean controlled, boolean force) {
 		if (ownership == null || ownership.owner == null) return;
@@ -499,8 +610,12 @@ public class HandlerPlayers extends ComponentsHandler {
 	}
 
 	@Override
-	public boolean startWork(int delay) {
-		return false;
+	protected void iterate() {
+		tryPlayPendingComputerTurns();
+
+		if (masterEngine != null) {
+			masterEngine.subEngineWorkDone(this);
+		}
 	}
 
 	private boolean ownershipHaveNoOwner = false;
@@ -534,6 +649,7 @@ public class HandlerPlayers extends ComponentsHandler {
 					if (!stillGotOwnershipWithoutOwner) ownershipHaveNoOwner = false;
 				}
 			}
+			resolveComputerPlayers();
 		} 
 		else if (component instanceof LogicalOwnership) {
 			if (!lstOwnership.contains(component)) {
@@ -558,6 +674,32 @@ public class HandlerPlayers extends ComponentsHandler {
 				lstOwnership.add(ownership);
 			}
 		}
+		else if (component instanceof LogicalComputer) {
+			if (!lstComputers.contains(component)) {
+				LogicalComputer computer = (LogicalComputer) component;
+				lstComputers.add(computer);
+				resolveComputerPlayer(computer);
+			}
+		}
 		return component;
+	}
+
+	private void resolveComputerPlayers() {
+		for (LogicalComputer computer : lstComputers) {
+			resolveComputerPlayer(computer);
+		}
+	}
+
+	/** Links a computer to the player named in its map attributes, whichever is parsed first. */
+	private void resolveComputerPlayer(LogicalComputer computer) {
+		if (computer == null || computer.player != null) return;
+
+		for (LogicalPlayer player : lstPlayers) {
+			if (player.name.value.contentEquals(computer.playerName.value)) {
+				computer.player = player;
+				Log.i(LOG_TAG, name + ": computer linked to player " + player.name.value + ";");
+				return;
+			}
+		}
 	}
 }

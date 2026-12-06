@@ -470,7 +470,8 @@ Runtime config consumed by migrated `GameResources`. Defines Maps/Images/Sounds 
 
 | File | Description |
 |---|---|
-| `checkers_tree.xml` | Currently the default active runtime map. Uses the current engine-tag schema: `<direct package="..." engineName="...">`, `<handler subpackage="..." engineName="...">`, `<interaction subpackage="..." engineName="...">`, `<sub subpackage="..." engineName="...">`. |
+| `checkers_tree.xml` | Currently the default active runtime map. Uses the current engine-tag schema: `<direct package="..." engineName="...">`, `<handler subpackage="..." engineName="...">`, `<interaction subpackage="..." engineName="...">`, `<sub subpackage="..." engineName="...">`. `p2` is played by `LogicalComputer` and its checker prototype has no `d_touch`, so the human cannot control that side. |
+| `minigun_cavalry.xml` | Playable copy of the unit-class scenario (`minigun`, `infantry`, `cavalry`). `p1` (white) is human, `p2` (red/dark) is played by `LogicalComputer` through the `directImpulse` context and has no `d_touch`, so the human cannot control it. Loadable via `--map=minigun_cavalry` or from the launcher map list. |
 | `binding_test.xml` | Smoke/verification map for the data-binding feature (`<*_binding` attributes on component data fields); loadable via `--map=binding_test` in the desktop run. |
 | `sound_test.xml` | Smoke/verification map for collision sound, impact-speed volume ramp, and random sound-list playback; loadable via `--map=sound_test` in the desktop run. |
 | `sound_motion_test.xml` | Smoke/verification map for `source = "motion"` audio: a `<surface>` medium slows movers to rest, so the slide loop, the `motionSounds` cap, and the stop path are all observable; loadable via `--map=sound_motion_test` in the desktop run. |

@@ -134,7 +134,7 @@ The old Android asset-to-SD copying behavior from the pre-migration app is not p
 - `<prototype>` defines a template; `HandlerRespawns` instantiates copies from it.
 - A component data field can be bound to a live expression with a `<dataName>_binding="..."` attribute; the expression is re-evaluated on every `commit()` of that data, and the result is written back before handler propagation. Refs to entities parsed later in the map are deferred and re-resolve at runtime (see `plans/binding-plan.md`, `assets/xml/binding_test.xml`).
 
-The active runtime currently uses `checkers_tree.xml` because its engine tags match the current `EnginesManager.connectEngine` schema. The other shipped maps remain as data files, but they use older/preview engine tag styles and are not loaded by the current bridge.
+The active runtime currently uses `checkers_tree.xml` because its engine tags match the current `EnginesManager.connectEngine` schema. `minigun_cavalry.xml` uses the same schema and adds a computer player for the red side; the other shipped maps remain as data files, but they use older/preview engine tag styles and are not loaded by the current bridge.
 
 ## Verification state
 

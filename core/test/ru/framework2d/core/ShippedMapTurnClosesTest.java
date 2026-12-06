@@ -3,6 +3,7 @@ package ru.framework2d.core;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -10,17 +11,21 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.xmlpull.v1.XmlPullParser;
 
+import ru.framework2d.data.Bool;
+import ru.framework2d.data.DataInterface;
 import ru.framework2d.logic.classes.HandlerUnitClasses;
 import ru.framework2d.logic.classes.UnitClass;
 import ru.framework2d.logic.fields.LogicalField;
 import ru.framework2d.logic.fields.LogicalUnit;
 import ru.framework2d.logic.players.HandlerPlayers;
+import ru.framework2d.logic.players.LogicalComputer;
 import ru.framework2d.logic.players.LogicalOwnership;
 import ru.framework2d.logic.players.LogicalPlayer;
 import ru.framework2d.physics.PhysicalInterface;
@@ -38,7 +43,9 @@ import ru.framework2d.testsupport.TestSupport;
  * must then hand the turn over once every checker stopped - with no checker leaving the board. The
  * second check locks the map wiring that makes this possible, which is exactly what
  * {@code assets/xml/checkers_tree_hq.xml} once lacked. The third check locks the half the player
- * sees: after the hand over the checkers of the new player are clickable and the old player's are not.
+ * sees: the human player's checkers become clickable on their turn and stop being clickable after
+ * it, while the computer-controlled side has no {@code d_touch} component and therefore no player
+ * input at all. The same wiring is checked on {@code assets/xml/minigun_cavalry.xml}.
  */
 public class ShippedMapTurnClosesTest {
 
@@ -152,10 +159,17 @@ public class ShippedMapTurnClosesTest {
 
 	private TouchableArea touchAreaOf(String name) {
 
+		TouchableArea area = touchAreaOrNull(name);
+		if (area == null) throw new AssertionError("no touchable area on " + name);
+		return area;
+	}
+
+	private TouchableArea touchAreaOrNull(String name) {
+
 		for (InputTouchInterface touch : entityOf(name).lstTouches) {
 			if (touch instanceof TouchableArea) return (TouchableArea) touch;
 		}
-		throw new AssertionError("no touchable area on " + name);
+		return null;
 	}
 
 	private LogicalField fieldOf() {
@@ -165,6 +179,13 @@ public class ShippedMapTurnClosesTest {
 			if (field != null) return field;
 		}
 		throw new AssertionError("no field in the map");
+	}
+
+	/** A field update carrying the context of the target field, as a component commit would. */
+	private <T extends DataInterface> T signal(T value, DataInterface field) {
+
+		value.setContext(field.getContext());
+		return value;
 	}
 
 	private LogicalPlayer playerOf(String name) {
@@ -270,16 +291,13 @@ public class ShippedMapTurnClosesTest {
 	}
 
 	/**
-	 * The half of the hand over the player sees: the checkers of the player who got the turn must
-	 * become clickable, the checkers of the player who lost it must stop being clickable.
-	 *
-	 * The maps mark the first player's checkers clickable and the second player's not clickable
-	 * (the {@code isClikable} attribute of {@code d_touch}, the same context as {@code isControlled}
-	 * of {@code ownership}). {@code isControlled} itself starts out true for every ownership, so the
-	 * hand over must push the value to the touch areas instead of trusting that a change happened.
+	 * The half of the hand over the player sees: the human player's checkers become clickable when
+	 * the turn starts and stop being clickable when it ends. The computer-controlled side has no
+	 * {@code d_touch} component at all, so the human can never select or drag it, even while the
+	 * computer owns the turn.
 	 */
 	@Test
-	public void checkersTreeTurnHandsTheClickabilityToTheNextPlayer() throws Exception {
+	public void checkersTreeHandOverKeepsComputerCheckersUntouchable() throws Exception {
 
 		parseMap("checkers_tree.xml", true);
 		settleSpawnedBoard();
@@ -287,17 +305,13 @@ public class ShippedMapTurnClosesTest {
 		final int maxFrames = 3_000;
 
 		TouchableArea whiteArea = touchAreaOf(SHOOTER);
-		TouchableArea blackArea = touchAreaOf("checkerblack1");
-		LogicalOwnership blackOwnership =
-				logicalOf(entityOf("checkerblack1"), LogicalOwnership.class);
 
 		assertTrue("the map must start with the acting player's checkers clickable",
 				whiteArea.isClikable.value);
-		assertFalse("the map must start with the waiting player's checkers not clickable",
-				blackArea.isClikable.value);
+		assertNull("computer-controlled checkers must not expose a player touch area",
+				touchAreaOrNull("checkerblack1"));
 
 		PhysicalCircle shooter = circleOf(SHOOTER);
-		LogicalPlayer p1 = playerOf("p1");
 		LogicalPlayer p2 = playerOf("p2");
 
 		shooter.impulse.set(0f, 0.4f);
@@ -306,17 +320,143 @@ public class ShippedMapTurnClosesTest {
 
 		String state = "frames = " + frames
 				+ ", white clickability = " + whiteArea.isClikable.value
-				+ ", black clickability = " + blackArea.isClikable.value
-				+ ", black ownership controlled = " + blackOwnership.isControlled.value
 				+ ", p2.gotAccess = " + p2.gotAccess.value + ";";
 
 		assertFalse("the board must have settled; " + state, fieldOf().gotMovingUnits.value);
 		assertTrue("the turn must have passed to the other player; " + state, p2.gotAccess.value);
 
-		assertTrue("the checkers of the player who got the turn must be clickable; " + state,
-				blackArea.isClikable.value);
 		assertFalse("the checkers of the player who lost the turn must not be clickable; " + state,
 				whiteArea.isClikable.value);
+		assertNull("the computer's checkers must stay untouchable after the hand over",
+				touchAreaOrNull("checkerblack1"));
+	}
+
+	@Test
+	public void checkersTreeComputerControlsTheSecondPlayerAndSharesTheImpulseContext() throws Exception {
+
+		parseMap("checkers_tree.xml");
+		settleSpawnedBoard();
+
+		HandlerPlayers players = playersHandlerOf();
+		assertEquals(1, players.lstComputers.size());
+
+		LogicalComputer computer = players.lstComputers.get(0);
+		assertEquals("p2", computer.playerName.value);
+		assertSame(playerOf("p2"), computer.player);
+		assertEquals("directImpulse", computer.attackDirect.getContext().name);
+		assertSame(circleOf("checkerblack1").impulse.getContext(), computer.attackDirect.getContext());
+	}
+
+	@Test
+	public void checkersTreeComputerPlaysWhenTheHumanShotGivesItTheTurn() throws Exception {
+
+		parseMap("checkers_tree.xml");
+		settleSpawnedBoard();
+
+		LogicalComputer computer = playersHandlerOf().lstComputers.get(0);
+		computer.delayMillis = 0L;
+
+		PhysicalCircle shooter = circleOf(SHOOTER);
+		shooter.impulse.set(0f, 0.4f);
+		shooter.impulse.commit(null, entityOf(SHOOTER));
+
+		settleBoard(3_000);
+
+		LogicalPlayer p1 = playerOf("p1");
+		LogicalPlayer p2 = playerOf("p2");
+
+		assertFalse("the board must settle before the computer acts", fieldOf().gotMovingUnits.value);
+		assertFalse(p1.gotAccess.value);
+		assertTrue("the second player must receive the turn", p2.gotAccess.value);
+		assertEquals("the computer must commit exactly one attack per hand over", 1, computer.attacksPlayed);
+		assertTrue("the computer shot must open the second player's turn action",
+				p2.turnActionPending);
+	}
+
+	@Test
+	public void checkersTreeComputerAttacksAtTheStartOfTheRoundItWon() throws Exception {
+
+		parseMap("checkers_tree.xml");
+		settleSpawnedBoard();
+
+		HandlerPlayers players = playersHandlerOf();
+		LogicalComputer computer = players.lstComputers.get(0);
+		computer.delayMillis = 0L;
+		LogicalPlayer p1 = playerOf("p1");
+		LogicalPlayer p2 = playerOf("p2");
+
+		// the human side loses every checker, then its settled turn ends the round
+		for (LogicalOwnership ownership : new ArrayList <LogicalOwnership>(p1.lstOwnership)) {
+			ownership.isExist.value = false;
+			ownership.isExist.commit(null, ownership.entity);
+		}
+		assertTrue(p1.lstActiveOwnership.isEmpty());
+
+		players.transferData(p1.entity, signal(new Bool(false), p1.isInProgress));
+
+		assertTrue("the surviving player must receive the next round", p2.gotAccess.value);
+		assertEquals("the computer had no target before the respawn", 0, computer.attacksPlayed);
+
+		// the finished-round trigger respawns the human side over the following frames
+		for (int i = 0; i < 10; i++) scheduler.overDraw();
+		settleBoard(3_000);
+
+		assertFalse("the human side must be back on the board",
+				p1.lstActiveOwnership.isEmpty());
+		assertTrue("the computer must open the new round itself, not wait for a human shot",
+				computer.attacksPlayed >= 1);
+	}
+
+	@Test
+	public void minigunCavalryComputerControlsTheRedSide() throws Exception {
+
+		parseMap("minigun_cavalry.xml", true);
+		settleSpawnedBoard();
+
+		HandlerPlayers players = playersHandlerOf();
+		assertEquals("the map must add exactly one computer", 1, players.lstComputers.size());
+
+		LogicalComputer computer = players.lstComputers.get(0);
+		assertEquals("p2", computer.playerName.value);
+		assertSame(playerOf("p2"), computer.player);
+		assertEquals("directImpulse", computer.attackDirect.getContext().name);
+		assertSame("the computer shot must share the physics impulse context",
+				circleOf("minigunblack1").impulse.getContext(), computer.attackDirect.getContext());
+
+		assertEquals("the red side must start with its full eight checkers", 8,
+				playerOf("p2").lstActiveOwnership.size());
+
+		assertNull("computer-controlled checkers must not expose a player touch area",
+				touchAreaOrNull("minigunblack1"));
+		assertNull("computer-controlled checkers must not expose a player touch area",
+				touchAreaOrNull("checkerblack1"));
+		assertNull("computer-controlled checkers must not expose a player touch area",
+				touchAreaOrNull("cavalryblack1"));
+		assertNotNull("the human side keeps its touch area", touchAreaOf("checkerwhite1"));
+	}
+
+	@Test
+	public void minigunCavalryComputerPlaysAfterTheHumanShot() throws Exception {
+
+		parseMap("minigun_cavalry.xml");
+		settleSpawnedBoard();
+
+		LogicalComputer computer = playersHandlerOf().lstComputers.get(0);
+		computer.delayMillis = 0L;
+
+		PhysicalCircle shooter = circleOf("checkerwhite1");
+		shooter.impulse.set(0f, 0.4f);
+		shooter.impulse.commit(null, entityOf("checkerwhite1"));
+
+		settleBoard(3_000);
+
+		LogicalPlayer p2 = playerOf("p2");
+
+		assertFalse("the board must settle before the computer acts",
+				fieldOf().gotMovingUnits.value);
+		assertTrue("the red side must receive the turn", p2.gotAccess.value);
+		assertEquals("the computer must commit exactly one attack per hand over", 1,
+				computer.attacksPlayed);
 	}
 
 	@Test

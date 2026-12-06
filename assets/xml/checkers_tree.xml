@@ -87,6 +87,7 @@
             <context name = "isControlled" value = "isClikable"/>
             <context name = "isExist" value = "exist"/>
             <context name = "finishedRoundTrigger" value = "finishRound"/>
+            <context name = "attackDirect" value = "directImpulse"/>
         </handler>
 
         <handler subpackage = "classes" engineName = "HandlerUnitClasses">
@@ -215,6 +216,9 @@
 				<context name = "wonRounds" value = "blackWonRounds" transferValue = "8-this"/>
 			</player>
 			
+			<!-- the second side is played by the computer; attackDirect is aliased to directImpulse -->
+			<computer playerName = "p2" isEnabled = "true" power = "1"/>
+
 			<respawner name = "white_respawner" number = "8"/>
 			
 			<respawner name = "black_respawner" number = "8"/>
@@ -389,10 +393,7 @@
 		            <context name = "currentValue" value = "transparency"/>
 		  	    </animation>
 		  	    	
-				<!-- input components -->
-				<d_touch isInScreenProportion = "true" proportion = "width/4" radius = "4" isClikable = "false">
-				    <context name = "lenght" value = "power"/>
-				</d_touch>
+				<!-- no d_touch: the computer controls this side; the human must not select it -->
 				
 				<!-- logical components -->
 				<unit fieldName = "board"/>
